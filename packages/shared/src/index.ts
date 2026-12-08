@@ -27,8 +27,9 @@ export interface UserPublic {
 /**
  * 外部音乐源（并行搜索）
  * - migu/vkeys/tang/kw：皮卡丘等独立接口
- * - aac_cx：aac.cx HTML 搜索 + 酷我 CDN 直链（服务端代理）
- * - gequbao：歌曲宝 HTML 搜索 + 夸克/百度网盘（桌面端复用网盘下载）
+ * - aac_cx / leedodo / htqyy / yinyueku / xiaobai / gdstudio / jbsou：服务端代理直链
+ * - gequbao / fangpi / gequhai / gequke / buguyy / mgmp3 / mitu / yinyuedao 等：网盘双通道
+ * - kkws / heishan / fivesong / sgogo / xmfwav：夸克网盘
  * - 其余：xm95522 / maicong 聚合（http://www.xm95522.com/mp3/）
  * - xm_migu：聚合站咪咕（与源1 migu 区分，避免 type 冲突）
  */
@@ -60,6 +61,42 @@ export type MusicSource =
   | 'aac_cx'
   /** 歌曲宝 gequbao.com（网盘下载） */
   | 'gequbao'
+  /** 放屁音乐 fangpiw.com（同歌曲宝结构） */
+  | 'fangpi'
+  /** 歌曲海 gequhai.com */
+  | 'gequhai'
+  /** 歌曲客 gequke.com */
+  | 'gequke'
+  /** buguyy.top（夸克 + 试听） */
+  | 'buguyy'
+  /** mgmp3.top（夸克 + 试听） */
+  | 'mgmp3'
+  /** 米兔 qqmp3.vip（夸克 + 酷我试听） */
+  | 'mitu'
+  /** 音乐岛 1mp3.top */
+  | 'yinyuedao'
+  /** leedodo 直链 */
+  | 'leedodo'
+  /** 好听轻音乐 htqyy.com 直链 */
+  | 'htqyy'
+  /** 音乐酷 yinyueku.cn 直链 */
+  | 'yinyueku'
+  /** 小白音乐 music.90svip.cn 聚合直链 */
+  | 'xiaobai'
+  /** sgogo 网盘 */
+  | 'sgogo'
+  /** xmfwav 网盘/试听 */
+  | 'xmfwav'
+  /** kkws.cc 夸克网盘 */
+  | 'kkws'
+  /** 黑山音乐 163cn.cc 夸克 */
+  | 'heishan'
+  /** 5song.xyz 夸克 */
+  | 'fivesong'
+  /** GDStudio 聚合直链（限国内平台） */
+  | 'gdstudio'
+  /** 句柄搜 jbsou.cn 聚合直链 */
+  | 'jbsou'
 
 /** 可勾选搜索的音源（不含已废弃的统一「下歌吧」） */
 export const MUSIC_SOURCES: MusicSource[] = [
@@ -71,6 +108,24 @@ export const MUSIC_SOURCES: MusicSource[] = [
   'liumingye_baidu',
   'aac_cx',
   'gequbao',
+  'fangpi',
+  'gequhai',
+  'gequke',
+  'buguyy',
+  'mgmp3',
+  'mitu',
+  'yinyuedao',
+  'leedodo',
+  'htqyy',
+  'yinyueku',
+  'xiaobai',
+  'sgogo',
+  'xmfwav',
+  'kkws',
+  'heishan',
+  'fivesong',
+  'gdstudio',
+  'jbsou',
   'netease',
   'qq',
   'kugou',
@@ -96,6 +151,24 @@ export const MUSIC_SOURCE_LABEL: Record<MusicSource, string> = {
   liumingye_baidu: '下歌吧·百度',
   aac_cx: 'aac.cx',
   gequbao: '歌曲宝',
+  fangpi: '放屁音乐',
+  gequhai: '歌曲海',
+  gequke: '歌曲客',
+  buguyy: '布谷音乐',
+  mgmp3: 'MGMP3',
+  mitu: '米兔',
+  yinyuedao: '音乐岛',
+  leedodo: 'Leedodo',
+  htqyy: '好听轻音乐',
+  yinyueku: '音乐酷',
+  xiaobai: '小白音乐',
+  sgogo: 'Sgogo',
+  xmfwav: '寻觅无损',
+  kkws: 'KK无损',
+  heishan: '黑山音乐',
+  fivesong: '5Song',
+  gdstudio: 'GDStudio',
+  jbsou: '句柄搜',
   netease: '网易',
   qq: 'QQ',
   kugou: '酷狗',
@@ -119,9 +192,56 @@ export function isLiumingyeSource(source: string): boolean {
   )
 }
 
-/** 需本机网盘会话下载后再入库的源（下歌吧 / 歌曲宝） */
+/** 需本机网盘会话下载后再入库的源（下歌吧 / 歌曲宝系 / 夸克站） */
+export const PAN_IMPORT_SOURCES = [
+  'liumingye',
+  'liumingye_quark',
+  'liumingye_baidu',
+  'gequbao',
+  'fangpi',
+  'gequhai',
+  'gequke',
+  'buguyy',
+  'mgmp3',
+  'mitu',
+  'yinyuedao',
+  'sgogo',
+  'xmfwav',
+  'kkws',
+  'heishan',
+  'fivesong',
+] as const
+
 export function isPanImportSource(source: string): boolean {
-  return isLiumingyeSource(source) || source === 'gequbao'
+  return (PAN_IMPORT_SOURCES as readonly string[]).includes(source)
+}
+
+/** 需服务端代理 HTML/JSON 搜索的第三方源（桌面端走 /music-source-search） */
+export const SERVER_PROXY_MUSIC_SOURCES = [
+  'aac_cx',
+  'gequbao',
+  'fangpi',
+  'gequhai',
+  'gequke',
+  'buguyy',
+  'mgmp3',
+  'mitu',
+  'yinyuedao',
+  'leedodo',
+  'htqyy',
+  'yinyueku',
+  'xiaobai',
+  'sgogo',
+  'xmfwav',
+  'kkws',
+  'heishan',
+  'fivesong',
+  'gdstudio',
+  'jbsou',
+] as const
+
+export function isServerProxyMusicSource(source: string): boolean {
+  return (SERVER_PROXY_MUSIC_SOURCES as readonly string[]).includes(source)
 }
 
 /** xm95522 聚合接口承载的源 */

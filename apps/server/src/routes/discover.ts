@@ -1081,17 +1081,18 @@ router.get('/music-search', optionalAuth, async (req: AuthedRequest, res) => {
 
 /** 网盘源详情元数据（分享链等；桌面端再走夸克/百度会话） */
 router.get('/music-pan-detail', optionalAuth, async (req, res) => {
+  const { MUSIC_SOURCES } = await import('@wy-music/shared')
   const source = String(req.query.source || '').trim()
   const id = String(req.query.id || req.query.externalId || '').trim()
+  if (!(MUSIC_SOURCES as readonly string[]).includes(source)) {
+    return fail(res, 40001, '无效的音乐源')
+  }
   if (!id) return fail(res, 40002, '缺少曲目 id')
 
   try {
-    if (source === 'gequbao') {
-      const { getGequbaoPanDetail } = await import('../services/musicSources/index.js')
-      const detail = await getGequbaoPanDetail(id)
-      return ok(res, detail)
-    }
-    return fail(res, 40001, '该音源不支持网盘详情')
+    const { resolveMusicPanDetail } = await import('../services/musicSources/index.js')
+    const detail = await resolveMusicPanDetail(source as (typeof MUSIC_SOURCES)[number], id)
+    return ok(res, detail)
   } catch (e) {
     const msg = e instanceof Error ? e.message : '解析网盘链接失败'
     return fail(res, 50001, msg, 502)

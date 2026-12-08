@@ -36,7 +36,7 @@
             type="danger"
             round
             size="small"
-            :disabled="!tracks.length"
+            :disabled="!displayTracks.length"
             @click="playAll"
           >
             <el-icon><VideoPlay /></el-icon>
@@ -44,25 +44,43 @@
           </el-button>
         </div>
         <div v-if="sourceTips.length" class="source-tips">
-          <span
+          <button
+            type="button"
+            class="source-tip source-tip-btn"
+            :class="{ active: !activeSourceFilter }"
+            @click="setSourceFilter(null)"
+          >
+            全部 {{ tracks.length }}首
+          </button>
+          <button
             v-for="s in sourceTips"
             :key="s.source"
-            class="source-tip"
-            :class="{ bad: !s.ok && !s.pending, pending: s.pending }"
+            type="button"
+            class="source-tip source-tip-btn"
+            :class="{
+              bad: !s.ok && !s.pending,
+              pending: s.pending,
+              active: activeSourceFilter === s.source,
+            }"
+            :disabled="s.pending"
+            :title="s.ok ? `只看 ${s.label}` : s.error || `${s.label} 失败`"
+            @click="setSourceFilter(s.source)"
           >
             <template v-if="s.pending">{{ s.label }} 加载中</template>
             <template v-else>
               {{ s.label }}{{ s.ok ? ` ${s.count}首` : ' 失败' }}
-              <span v-if="!s.ok && s.error" class="source-err" :title="s.error">
+              <span v-if="!s.ok && s.error" class="source-err">
                 （{{ s.error }}）
               </span>
             </template>
-          </span>
+          </button>
         </div>
-        <SongGrid :tracks="tracks" :columns="2" hide-empty @refresh="reload" />
+        <SongGrid :tracks="displayTracks" :columns="2" hide-empty @refresh="reload" />
         <el-empty
-          v-if="!tracks.length && !loading && !sourcesPending"
-          description="未找到相关单曲"
+          v-if="!displayTracks.length && !loading && !sourcesPending"
+          :description="
+            activeSourceFilter ? `该源暂无结果，可点「全部」查看其它源` : '未找到相关单曲'
+          "
           :image-size="64"
         />
         <div v-if="tracks.length || sourcesPending" class="load-more">
@@ -145,6 +163,8 @@ const hasMore = ref(false)
 const page = ref(1)
 const tracks = ref<TrackDto[]>([])
 const sourceStats = ref<SourceSearchStat[]>([])
+/** null = 全部显示；点某一源则只看该源 */
+const activeSourceFilter = ref<MusicSource | null>(null)
 let seq = 0
 
 const keyword = computed(() => String(route.query.keyword || '').trim())
@@ -157,7 +177,22 @@ const sourceTips = computed(() =>
   })),
 )
 
+const displayTracks = computed(() => {
+  const filter = activeSourceFilter.value
+  if (!filter) return tracks.value
+  return tracks.value.filter((t) => t.source === filter)
+})
+
 const sourcesPending = computed(() => sourceStats.value.some((s) => s.pending))
+
+function setSourceFilter(source: MusicSource | null) {
+  // 再点已选中的源 → 回到全部
+  if (source && activeSourceFilter.value === source) {
+    activeSourceFilter.value = null
+    return
+  }
+  activeSourceFilter.value = source
+}
 
 const artistSummary = computed(() => {
   if (!keyword.value || !tracks.value.length) return null
@@ -346,8 +381,8 @@ function loadMore() {
 }
 
 function playAll() {
-  if (!tracks.value.length) return
-  player.setQueue(tracks.value, 0)
+  if (!displayTracks.value.length) return
+  player.setQueue(displayTracks.value, 0)
 }
 
 function goArtist(name: string) {
@@ -361,6 +396,7 @@ watch(
     page.value = 1
     hasMore.value = false
     sourceStats.value = []
+    activeSourceFilter.value = null
     void fetchPage(1, false)
   },
   { immediate: true },
@@ -375,6 +411,7 @@ watch(
     page.value = 1
     hasMore.value = false
     sourceStats.value = []
+    activeSourceFilter.value = null
     void fetchPage(1, false)
   },
   { deep: true },
@@ -521,12 +558,41 @@ watch(
 .source-tips {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 6px 8px;
   margin: 0 0 12px;
   font-size: 12px;
   color: var(--wy-text-muted);
 }
-.source-tip {
+.source-tip-btn {
+  border: 1px solid transparent;
+  background: var(--wy-surface-muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  cursor: pointer;
+  transition:
+    color var(--wy-duration-fast) var(--wy-ease),
+    background var(--wy-duration-fast) var(--wy-ease),
+    border-color var(--wy-duration-fast) var(--wy-ease);
+  &:hover:not(:disabled):not(.active) {
+    color: var(--wy-text);
+    border-color: var(--wy-border);
+  }
+  &:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
+  &:focus-visible {
+    box-shadow: var(--wy-focus-ring);
+  }
+  &.active {
+    color: var(--wy-brand);
+    background: var(--wy-brand-soft);
+    border-color: color-mix(in srgb, var(--wy-brand) 35%, transparent);
+    font-weight: 600;
+  }
   &.bad {
     color: var(--wy-brand-hover);
   }

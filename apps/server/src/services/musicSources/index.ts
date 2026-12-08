@@ -1,5 +1,11 @@
 import type { MusicSource, TrackDto, XmMusicSource } from '@wy-music/shared'
-import { MUSIC_SOURCES, XM_MUSIC_SOURCES, isLiumingyeSource, isXmMusicSource } from '@wy-music/shared'
+import {
+  MUSIC_SOURCES,
+  XM_MUSIC_SOURCES,
+  isLiumingyeSource,
+  isPanImportSource,
+  isXmMusicSource,
+} from '@wy-music/shared'
 import { detailMigu, searchMigu } from './migu.js'
 import { detailVkeys, searchVkeys } from './vkeys.js'
 import { detailTang, searchTang } from './tang.js'
@@ -8,7 +14,53 @@ import { detailXm, searchXm } from './xm.js'
 import { detailLiumingye, searchLiumingye } from './liumingye.js'
 import { detailAacCx, searchAacCx } from './aacCx.js'
 import { detailGequbao, getGequbaoPanDetail, searchGequbao } from './gequbao.js'
+import { detailFangpi, getFangpiPanDetail, searchFangpi } from './fangpiLike.js'
+import {
+  detailGequhai,
+  detailGequke,
+  getGequhaiPanDetail,
+  getGequkePanDetail,
+  searchGequhai,
+  searchGequke,
+} from './gequHaiKe.js'
+import {
+  detailBuguyy,
+  detailMgmp3,
+  getBuguyyPanDetail,
+  getMgmp3PanDetail,
+  searchBuguyy,
+  searchMgmp3,
+} from './buguJson.js'
+import { detailMitu, getMituPanDetail, searchMitu } from './mitu.js'
+import {
+  detailHtqyy,
+  detailLeedodo,
+  detailXiaobai,
+  detailYinyueku,
+  searchHtqyy,
+  searchLeedodo,
+  searchXiaobai,
+  searchYinyueku,
+} from './directSites.js'
+import {
+  detailPanOnly,
+  getFivesongPanDetail,
+  getHeishanPanDetail,
+  getKkwsPanDetail,
+  getSgogoPanDetail,
+  getXmfwavPanDetail,
+  getYinyuedaoPanDetail,
+  searchFivesong,
+  searchHeishan,
+  searchKkws,
+  searchSgogo,
+  searchXmfwav,
+  searchYinyuedao,
+} from './panHtmlSites.js'
+import { detailGdstudio, searchGdstudio } from './gdstudio.js'
+import { detailJbsou, searchJbsou } from './jbsou.js'
 import { toSearchTrackDto, type MusicDetail, type MusicSearchHit } from './types.js'
+import type { SitePanDetail } from './scrapeHttp.js'
 
 export type SourceSearchStat = {
   source: MusicSource
@@ -42,6 +94,24 @@ const searchFns: Partial<
   liumingye_baidu: (kw, num) => searchLiumingye(kw, num, 'liumingye_baidu'),
   aac_cx: searchAacCx,
   gequbao: searchGequbao,
+  fangpi: searchFangpi,
+  gequhai: searchGequhai,
+  gequke: searchGequke,
+  buguyy: searchBuguyy,
+  mgmp3: searchMgmp3,
+  mitu: searchMitu,
+  yinyuedao: searchYinyuedao,
+  leedodo: searchLeedodo,
+  htqyy: searchHtqyy,
+  yinyueku: searchYinyueku,
+  xiaobai: searchXiaobai,
+  sgogo: searchSgogo,
+  xmfwav: searchXmfwav,
+  kkws: searchKkws,
+  heishan: searchHeishan,
+  fivesong: searchFivesong,
+  gdstudio: searchGdstudio,
+  jbsou: searchJbsou,
   netease: xmSearch('netease'),
   qq: xmSearch('qq'),
   kugou: xmSearch('kugou'),
@@ -67,6 +137,24 @@ const detailFns: Partial<Record<MusicSource, (id: string) => Promise<MusicDetail
   liumingye_baidu: detailLiumingye,
   aac_cx: detailAacCx,
   gequbao: detailGequbao,
+  fangpi: detailFangpi,
+  gequhai: detailGequhai,
+  gequke: detailGequke,
+  buguyy: detailBuguyy,
+  mgmp3: detailMgmp3,
+  mitu: detailMitu,
+  yinyuedao: () => detailPanOnly('yinyuedao', '音乐岛'),
+  leedodo: detailLeedodo,
+  htqyy: detailHtqyy,
+  yinyueku: detailYinyueku,
+  xiaobai: detailXiaobai,
+  sgogo: () => detailPanOnly('sgogo', 'Sgogo'),
+  xmfwav: () => detailPanOnly('xmfwav', '寻觅无损'),
+  kkws: () => detailPanOnly('kkws', 'KK无损'),
+  heishan: () => detailPanOnly('heishan', '黑山音乐'),
+  fivesong: () => detailPanOnly('fivesong', '5Song'),
+  gdstudio: detailGdstudio,
+  jbsou: detailJbsou,
   netease: xmDetail('netease'),
   qq: xmDetail('qq'),
   kugou: xmDetail('kugou'),
@@ -80,6 +168,22 @@ const detailFns: Partial<Record<MusicSource, (id: string) => Promise<MusicDetail
   '5singyc': xmDetail('5singyc'),
   '5singfc': xmDetail('5singfc'),
   kg: xmDetail('kg'),
+}
+
+const panDetailFns: Partial<Record<MusicSource, (id: string) => Promise<SitePanDetail>>> = {
+  gequbao: getGequbaoPanDetail,
+  fangpi: getFangpiPanDetail,
+  gequhai: getGequhaiPanDetail,
+  gequke: getGequkePanDetail,
+  buguyy: getBuguyyPanDetail,
+  mgmp3: getMgmp3PanDetail,
+  mitu: getMituPanDetail,
+  yinyuedao: getYinyuedaoPanDetail,
+  sgogo: getSgogoPanDetail,
+  xmfwav: getXmfwavPanDetail,
+  kkws: getKkwsPanDetail,
+  heishan: getHeishanPanDetail,
+  fivesong: getFivesongPanDetail,
 }
 
 type LiumingyePanSource = 'liumingye_quark' | 'liumingye_baidu'
@@ -151,7 +255,6 @@ export async function parallelMusicSearch(
     }
   }
 
-  // 按 MUSIC_SOURCES 顺序输出统计
   const ordered = MUSIC_SOURCES.map(
     (s) =>
       sources.find((x) => x.source === s) || {
@@ -178,6 +281,17 @@ export async function resolveMusicDetail(
   return fn(id)
 }
 
+export async function resolveMusicPanDetail(
+  source: MusicSource,
+  externalId: string,
+): Promise<SitePanDetail> {
+  const id = String(externalId || '').trim()
+  if (!id) throw new Error('缺少外部曲目 id')
+  const fn = panDetailFns[source]
+  if (!fn) throw new Error('该音源不支持网盘详情')
+  return fn(id)
+}
+
 /** 单源搜索函数（供 /music-source-search 等路由） */
 export function searchFnsForSource(
   source: MusicSource,
@@ -185,5 +299,12 @@ export function searchFnsForSource(
   return searchFns[source]
 }
 
-export { toSearchTrackDto, searchXm, detailXm, getGequbaoPanDetail, XM_MUSIC_SOURCES }
-export type { MusicDetail, MusicSearchHit }
+export {
+  toSearchTrackDto,
+  searchXm,
+  detailXm,
+  getGequbaoPanDetail,
+  XM_MUSIC_SOURCES,
+  isPanImportSource,
+}
+export type { MusicDetail, MusicSearchHit, SitePanDetail }

@@ -7,8 +7,11 @@ import type { MusicSource, TrackDto, XmMusicSource } from '@wy-music/shared'
 import {
   isExternalTrackId,
   isLiumingyeSource,
+  isPanImportSource,
+  isServerProxyMusicSource,
   isXmMusicSource,
   makeExternalTrackId,
+  MUSIC_SOURCE_LABEL,
   MUSIC_SOURCES,
   parseExternalTrackId,
   XM_API_TYPE,
@@ -591,8 +594,12 @@ async function detailLiumingye(
   return resolvePanDownloads(j.downloads || [], meta, prefer, '下歌吧')
 }
 
-/** 歌曲宝：优先网盘高码率；失败则回退 common-play-url 试听直链 */
-async function detailGequbao(externalId: string): Promise<MusicDetailResult> {
+/** 网盘双通道源：优先夸克/百度；失败回退 playUrl 试听 */
+async function detailPanSource(
+  source: MusicSource,
+  externalId: string,
+): Promise<MusicDetailResult> {
+  const label = MUSIC_SOURCE_LABEL[source] || source
   const { data } = await http.get<{
     code: number
     data?: {
@@ -606,11 +613,11 @@ async function detailGequbao(externalId: string): Promise<MusicDetailResult> {
     }
     message?: string
   }>('/api/discover/music-pan-detail', {
-    params: { source: 'gequbao', id: externalId },
+    params: { source, id: externalId },
     ...({ silent: true } as never),
   })
   const d = data?.data
-  if (!d) throw new Error(data?.message || '歌曲宝详情失败')
+  if (!d) throw new Error(data?.message || `${label}详情失败`)
 
   const meta = {
     coverUrl: d.coverUrl || null,
@@ -623,7 +630,7 @@ async function detailGequbao(externalId: string): Promise<MusicDetailResult> {
 
   if (d.downloads?.length) {
     try {
-      return await resolvePanDownloads(d.downloads, meta, 'auto', '歌曲宝')
+      return await resolvePanDownloads(d.downloads, meta, 'auto', label)
     } catch (e) {
       if (playUrl) {
         return { musicUrl: playUrl, ...meta, link: playUrl }
@@ -635,7 +642,7 @@ async function detailGequbao(externalId: string): Promise<MusicDetailResult> {
   if (playUrl) {
     return { musicUrl: playUrl, ...meta, link: playUrl }
   }
-  throw new Error(data?.message || '歌曲宝未返回网盘链接或试听地址')
+  throw new Error(data?.message || `${label}未返回网盘链接或试听地址`)
 }
 
 export type ParallelSearchResult = {
@@ -676,8 +683,8 @@ function sliceHitsForPage(
       hasMore: hits.length >= cumulative,
     }
   }
-  // aac.cx / 歌曲宝 HTML 搜索无稳定分页
-  if (source === 'aac_cx' || source === 'gequbao') {
+  // 服务端代理 HTML/JSON 源暂无稳定分页
+  if (isServerProxyMusicSource(source)) {
     return { pageHits: hits, hasMore: false }
   }
   const hasMore =
@@ -693,9 +700,9 @@ function sliceHitsForPage(
  * - 传入 onSource 时：谁先完成谁先回调，便于渐进渲染
  * - 单源超时（默认 15s）后记为失败，不影响其它源
  */
-/** 需服务端代理 HTML 的源（aac.cx / 歌曲宝） */
+/** 需服务端代理 HTML/JSON 的第三方源 */
 async function searchViaServerSource(
-  source: 'aac_cx' | 'gequbao',
+  source: MusicSource,
   kw: string,
   num: number,
 ): Promise<ExtHit[]> {
@@ -737,11 +744,10 @@ function searchBySource(
       return searchTang(kw, cumulative)
     case 'kw':
       return searchKw(kw, page, pageSize)
-    case 'aac_cx':
-      return page > 1 ? Promise.resolve([]) : searchViaServerSource('aac_cx', kw, pageSize)
-    case 'gequbao':
-      return page > 1 ? Promise.resolve([]) : searchViaServerSource('gequbao', kw, pageSize)
     default:
+      if (isServerProxyMusicSource(source)) {
+        return page > 1 ? Promise.resolve([]) : searchViaServerSource(source, kw, pageSize)
+      }
       if (isXmMusicSource(source)) return searchXm(source, kw, page, pageSize)
       return Promise.resolve([])
   }
@@ -870,11 +876,14 @@ export async function resolveExternalDetail(
     return detailLiumingye(externalId, prefer)
   }
 
-  if (source === 'gequbao') {
-    return detailGequbao(externalId)
+  // 网盘源（歌曲宝系 / 夸克站等）：桌面端会话解析
+  if (isPanImportSource(source) && !isLiumingyeSource(source)) {
+    return detailPanSource(source, externalId)
   }
 
-  if (source === 'aac_cx') {
+  // 服务端直链代理源（aac.cx / leedodo / gdstudio 等）
+  if (isServerProxyMusicSource(source)) {
+    const label = MUSIC_SOURCE_LABEL[source] || source
     const { data } = await http.get<{
       code: number
       data?: {
@@ -888,11 +897,11 @@ export async function resolveExternalDetail(
       }
       message?: string
     }>('/api/discover/music-detail', {
-      params: { source: 'aac_cx', id: externalId },
+      params: { source, id: externalId },
       ...({ silent: true } as never),
     })
     const d = data?.data
-    if (!d?.musicUrl) throw new Error(data?.message || 'aac.cx 未返回播放地址')
+    if (!d?.musicUrl) throw new Error(data?.message || `${label}未返回播放地址`)
     return {
       musicUrl: d.musicUrl,
       coverUrl: d.coverUrl || null,

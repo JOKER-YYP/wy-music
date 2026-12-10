@@ -183,10 +183,22 @@ router.post('/import/preview', requireAuth, async (req: AuthedRequest, res) => {
           : [],
       )
 
+      const existing = await prisma.playlist.findMany({
+        where: {
+          ownerId: req.user!.id,
+          importPlatform: remote.platform,
+          importExternalId: remote.externalId,
+          isSystem: false,
+        },
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { tracks: true } } },
+      })
+
       sources.push({
         ok: true,
         url,
         platform: remote.platform,
+        externalId: remote.externalId,
         name: remote.name,
         description: remote.description,
         coverUrl: remote.coverUrl,
@@ -195,6 +207,11 @@ router.post('/import/preview', requireAuth, async (req: AuthedRequest, res) => {
         missingCount: missing.length,
         matched,
         missing,
+        existing: existing.map((p) => ({
+          id: p.id,
+          name: p.name,
+          trackCount: p._count.tracks,
+        })),
       })
     } catch (e) {
       sources.push({
@@ -239,15 +256,52 @@ router.post('/import/confirm', requireAuth, async (req: AuthedRequest, res) => {
       ),
     )
 
-    const playlist = await prisma.playlist.create({
-      data: {
-        name,
-        description,
-        isPublic,
-        isSystem: false,
-        ownerId: req.user!.id,
-      },
-    })
+    const importPlatform =
+      raw.importPlatform === 'netease' ||
+      raw.importPlatform === 'qq' ||
+      raw.importPlatform === 'qishui'
+        ? raw.importPlatform
+        : null
+    const importExternalId = String(raw.importExternalId || '').trim().slice(0, 64) || null
+    const overwriteId = String(raw.overwritePlaylistId || '').trim()
+
+    let playlist: { id: string }
+    if (overwriteId) {
+      const owned = await prisma.playlist.findFirst({
+        where: {
+          id: overwriteId,
+          ownerId: req.user!.id,
+          isSystem: false,
+          ...(importPlatform && importExternalId
+            ? { importPlatform, importExternalId }
+            : {}),
+        },
+      })
+      if (!owned) continue
+      await prisma.playlistTrack.deleteMany({ where: { playlistId: owned.id } })
+      playlist = await prisma.playlist.update({
+        where: { id: owned.id },
+        data: {
+          name,
+          description,
+          isPublic,
+          importPlatform,
+          importExternalId,
+        },
+      })
+    } else {
+      playlist = await prisma.playlist.create({
+        data: {
+          name,
+          description,
+          isPublic,
+          isSystem: false,
+          ownerId: req.user!.id,
+          importPlatform,
+          importExternalId,
+        },
+      })
+    }
 
     let added = 0
     if (trackIds.length) {

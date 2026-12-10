@@ -84,12 +84,17 @@ model Playlist {
   recommendSort Int    @default(0)
   ownerId     String
   owner       User     @relation(fields: [ownerId], references: [id])
+  /** 外部导入来源：netease | qq */
+  importPlatform   String?
+  /** 外部歌单 ID，与 importPlatform 一起判断是否已导入 */
+  importExternalId String?
   createdAt   DateTime @default(now())
   tracks      PlaylistTrack[]
   favorites   PlaylistFavorite[]
 
   @@index([featured, recommendSort])
   @@index([isPublic, featured, recommendSort])
+  @@index([ownerId, importPlatform, importExternalId])
 }
 
 model PlaylistTrack {

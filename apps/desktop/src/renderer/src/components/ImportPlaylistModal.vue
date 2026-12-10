@@ -34,7 +34,7 @@
                   <el-input
                     v-model="links[idx]"
                     clearable
-                    placeholder="粘贴歌单链接（网易云 / QQ 音乐）"
+                    placeholder="粘贴歌单链接（网易云 / QQ 音乐 / 汽水音乐）"
                     @keydown.enter.prevent="onPreview"
                   />
                   <button
@@ -83,6 +83,9 @@
                         <span class="ok-text">可导入 {{ src.matchedCount }}</span>
                         ·
                         <span class="miss-text">缺失 {{ src.missingCount }}</span>
+                        <span v-if="src.existing?.length" class="exist-text">
+                          · 已导入「{{ src.existing[0].name }}」
+                        </span>
                       </div>
                       <div v-else class="source-error">{{ src.error }}</div>
                     </div>
@@ -358,10 +361,17 @@ type MissingSong = {
   artists: string[]
 }
 
+type ExistingPlaylist = {
+  id: string
+  name: string
+  trackCount: number
+}
+
 type ImportSource = {
   ok: boolean
   url: string
-  platform: 'netease' | 'qq' | null
+  platform: 'netease' | 'qq' | 'qishui' | null
+  externalId?: string | null
   name: string | null
   description?: string | null
   error?: string
@@ -370,6 +380,12 @@ type ImportSource = {
   missingCount: number
   matched: MatchedSong[]
   missing: MissingSong[]
+  existing?: ExistingPlaylist[]
+}
+
+type ImportChoice = {
+  mode: 'create' | 'overwrite'
+  playlistId?: string
 }
 
 type CreatedPlaylist = {
@@ -559,6 +575,7 @@ function removeLink(idx: number) {
 function platformLabel(p: ImportSource['platform']) {
   if (p === 'netease') return '网易云'
   if (p === 'qq') return 'QQ音乐'
+  if (p === 'qishui') return '汽水音乐'
   return '未知'
 }
 
@@ -635,15 +652,70 @@ async function askSearchMissing(count: number): Promise<'search' | 'matched-only
   }
 }
 
-async function createPlaylistsFromSources(): Promise<CreatedPlaylist[]> {
-  const items = sources.value
-    .filter((s) => s.ok && (s.matched.length || s.missing.length))
-    .map((s) => ({
-      name: (s.name || '导入歌单').slice(0, 40),
-      description: s.description || undefined,
-      isPublic: isPublic.value,
-      trackIds: s.matched.map((m) => m.trackId),
-    }))
+async function askOverwrite(src: ImportSource): Promise<'overwrite' | 'create' | 'abort'> {
+  const latest = src.existing?.[0]
+  if (!latest) return 'create'
+  const more =
+    (src.existing?.length || 0) > 1
+      ? `\n同来源已有 ${src.existing!.length} 个歌单，覆盖将更新最近导入的「${latest.name}」。`
+      : ''
+  try {
+    await ElMessageBox.confirm(
+      `「${src.name || '该歌单'}」已导入为「${latest.name}」（${latest.trackCount} 首）。\n覆盖会用本次匹配结果替换原歌单中的歌曲，歌单本身保留。${more}`,
+      '该歌单已导入',
+      {
+        distinguishCancelAndClose: true,
+        confirmButtonText: '覆盖原歌单',
+        cancelButtonText: '新建一个',
+        type: 'warning',
+        closeOnClickModal: false,
+        appendTo: rootRef.value || document.body,
+      },
+    )
+    return 'overwrite'
+  } catch (action) {
+    if (action === 'cancel') return 'create'
+    return 'abort'
+  }
+}
+
+async function resolveImportChoices(): Promise<Map<number, ImportChoice> | null> {
+  const choices = new Map<number, ImportChoice>()
+  for (let i = 0; i < sources.value.length; i++) {
+    const src = sources.value[i]
+    if (!src.ok || (!src.matched.length && !src.missing.length)) continue
+    if (!src.existing?.length) {
+      choices.set(i, { mode: 'create' })
+      continue
+    }
+    const action = await askOverwrite(src)
+    if (action === 'abort') return null
+    choices.set(i, {
+      mode: action === 'overwrite' ? 'overwrite' : 'create',
+      playlistId: action === 'overwrite' ? src.existing[0].id : undefined,
+    })
+  }
+  return choices
+}
+
+async function createPlaylistsFromSources(
+  choices: Map<number, ImportChoice>,
+): Promise<CreatedPlaylist[]> {
+  const items = sources.value.flatMap((s, i) => {
+    if (!s.ok || (!s.matched.length && !s.missing.length)) return []
+    const choice = choices.get(i) || { mode: 'create' as const }
+    return [
+      {
+        name: (s.name || '导入歌单').slice(0, 40),
+        description: s.description || undefined,
+        isPublic: isPublic.value,
+        trackIds: s.matched.map((m) => m.trackId),
+        importPlatform: s.platform || undefined,
+        importExternalId: s.externalId || undefined,
+        overwritePlaylistId: choice.mode === 'overwrite' ? choice.playlistId : undefined,
+      },
+    ]
+  })
   if (!items.length) return []
   const { data } = await http.post('/api/playlists/import/confirm', { items })
   return (data.data?.playlists || []) as CreatedPlaylist[]
@@ -1005,11 +1077,14 @@ async function onConfirm() {
     return
   }
 
+  const choices = await resolveImportChoices()
+  if (!choices) return
+
   confirming.value = true
   try {
-    const playlists = await createPlaylistsFromSources()
+    const playlists = await createPlaylistsFromSources(choices)
     if (!playlists.length) {
-      ElMessage.warning('没有成功创建的歌单')
+      ElMessage.warning('没有成功导入的歌单')
       return
     }
     createdPlaylists.value = playlists
@@ -1177,6 +1252,9 @@ async function onConfirm() {
 }
 .miss-text {
   color: var(--el-color-warning, #e6a23c);
+}
+.exist-text {
+  color: var(--wy-brand);
 }
 .source-error {
   color: var(--el-color-danger, #f56c6c);

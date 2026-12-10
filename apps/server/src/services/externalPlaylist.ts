@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
 import http from 'node:http'
 
-export type ExternalPlatform = 'netease' | 'qq'
+export type ExternalPlatform = 'netease' | 'qq' | 'qishui'
 
 export type ExternalSong = {
   name: string
@@ -101,6 +101,17 @@ export function detectPlatform(rawUrl: string): ExternalPlatform | null {
   }
   if (u.includes('y.qq.com') || u.includes('i.y.qq.com') || u.includes('c.y.qq.com')) {
     return 'qq'
+  }
+  // 汽水：分享域 / music.douyin / 长数字 playlist_id（汽水 ID 通常 ≥15 位）
+  if (
+    u.includes('qishui.douyin.com') ||
+    u.includes('qishui.com') ||
+    u.includes('music.douyin.com') ||
+    u.includes('sodamusic') ||
+    /(?:^|[?&#])playlist_id=\d{15,}/i.test(u) ||
+    /\/playlist\/\d{15,}/i.test(u)
+  ) {
+    return 'qishui'
   }
   return null
 }
@@ -304,13 +315,168 @@ async function fetchQqPlaylist(sourceUrl: string): Promise<ExternalPlaylist> {
   }
 }
 
+function extractQishuiPlaylistId(inputUrl: string, finalUrl?: string, html?: string): string | null {
+  const candidates = [inputUrl, finalUrl || '', html || ''].filter(Boolean)
+  for (const raw of candidates) {
+    try {
+      const url = new URL(raw)
+      for (const key of ['playlist_id', 'playlistId', 'id']) {
+        const v = url.searchParams.get(key)
+        if (v && /^\d{10,}$/.test(v)) return v
+      }
+      const m = url.pathname.match(/playlist\/(\d{10,})/i)
+      if (m) return m[1]
+    } catch {
+      // ignore non-url text / html
+    }
+    const m2 =
+      raw.match(/[?&#](?:playlist_id|playlistId)=(\d{10,})/i) ||
+      raw.match(/["']playlist_id["']\s*[:=]\s*["']?(\d{10,})/i) ||
+      raw.match(/\/playlist\/(\d{10,})/i)
+    if (m2) return m2[1]
+  }
+  return null
+}
+
+type QishuiArtist = { name?: string; simple_display_name?: string }
+type QishuiTrack = {
+  id?: string | number
+  name?: string
+  artists?: QishuiArtist[]
+  album?: { name?: string } | null
+}
+type QishuiMedia = {
+  id?: string
+  type?: string
+  entity?: {
+    track_wrapper?: { track?: QishuiTrack }
+    track?: QishuiTrack
+  }
+}
+type QishuiCover = {
+  uri?: string
+  urls?: string[]
+  template_prefix?: string
+}
+
+function buildQishuiCoverUrl(cover?: QishuiCover | null): string | null {
+  const uri = String(cover?.uri || '').trim()
+  const base = String(cover?.urls?.[0] || '').trim()
+  if (!uri || !base) return null
+  const prefix = String(cover?.template_prefix || 'tplv-b829550vbb').trim() || 'tplv-b829550vbb'
+  return `${base}${uri}~${prefix}-resize:300:300.jpeg`
+}
+
+function parseQishuiTrack(media: QishuiMedia): ExternalSong | null {
+  const track =
+    media?.entity?.track_wrapper?.track ||
+    media?.entity?.track ||
+    (media?.type === 'track' ? (media as unknown as { track?: QishuiTrack }).track : null)
+  if (!track) return null
+  const name = String(track.name || '').trim()
+  if (!name) return null
+  const artists = (track.artists || [])
+    .map((a) => String(a.name || a.simple_display_name || '').trim())
+    .filter(Boolean)
+  return {
+    name,
+    artists: artists.length ? artists : ['未知歌手'],
+    album: track.album?.name || null,
+    externalId: track.id != null ? String(track.id) : media.id,
+  }
+}
+
+async function fetchQishuiPlaylist(sourceUrl: string): Promise<ExternalPlaylist> {
+  let id = extractQishuiPlaylistId(sourceUrl)
+  if (!id) {
+    const resolved = await requestText(sourceUrl, {
+      headers: {
+        Referer: 'https://music.douyin.com/',
+        Accept: 'text/html,application/json,*/*',
+      },
+      maxRedirects: 8,
+    })
+    id = extractQishuiPlaylistId(sourceUrl, resolved.url, resolved.body)
+  }
+  if (!id) throw new Error('无法从链接中解析汽水音乐歌单 ID')
+
+  const songs: ExternalSong[] = []
+  const seen = new Set<string>()
+  let cursor = '0'
+  let playlistMeta: {
+    id?: string
+    title?: string
+    desc?: string
+    count_tracks?: number
+    url_cover?: QishuiCover | null
+  } | null = null
+
+  for (let page = 0; page < 40; page++) {
+    const api =
+      `https://api.qishui.com/luna/pc/playlist/detail` +
+      `?playlist_id=${encodeURIComponent(id)}` +
+      `&cursor=${encodeURIComponent(cursor)}` +
+      `&cnt=50&aid=386088&device_platform=web&channel=pc_web`
+    const data = await requestJson<{
+      next_cursor?: string
+      playlist?: {
+        id?: string
+        title?: string
+        desc?: string
+        count_tracks?: number
+        url_cover?: QishuiCover | null
+      }
+      media_resources?: QishuiMedia[]
+    }>(api, { Referer: 'https://music.douyin.com/' })
+
+    if (!playlistMeta && data.playlist) playlistMeta = data.playlist
+    const batch = data.media_resources || []
+    let added = 0
+    for (const media of batch) {
+      const song = parseQishuiTrack(media)
+      if (!song) continue
+      const key = song.externalId || `${song.name}|${song.artists.join(',')}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      songs.push(song)
+      added += 1
+    }
+
+    const total = Number(playlistMeta?.count_tracks || 0)
+    const next = String(data.next_cursor || '').trim()
+    // 本页无新增，或已拿满，或游标到末尾
+    if (!added) break
+    if (total > 0 && songs.length >= total) break
+    if (!next || next === cursor) break
+    if (Number.isFinite(Number(next)) && Number.isFinite(Number(cursor)) && Number(next) <= Number(cursor)) {
+      break
+    }
+    cursor = next
+  }
+
+  if (!playlistMeta?.title && !songs.length) {
+    throw new Error('汽水音乐歌单不存在或无法访问')
+  }
+
+  return {
+    platform: 'qishui',
+    sourceUrl,
+    externalId: String(playlistMeta?.id || id),
+    name: String(playlistMeta?.title || '').trim() || `汽水音乐歌单 ${id}`,
+    description: playlistMeta?.desc ? String(playlistMeta.desc).slice(0, 1000) : null,
+    coverUrl: buildQishuiCoverUrl(playlistMeta?.url_cover),
+    songs,
+  }
+}
+
 export async function fetchExternalPlaylist(rawUrl: string): Promise<ExternalPlaylist> {
   const url = rawUrl.trim()
   if (!url) throw new Error('链接不能为空')
   const platform = detectPlatform(url)
   if (!platform) {
-    throw new Error('暂仅支持网易云音乐、QQ 音乐的歌单分享链接')
+    throw new Error('暂仅支持网易云音乐、QQ 音乐、汽水音乐的歌单分享链接')
   }
   if (platform === 'netease') return fetchNeteasePlaylist(url)
-  return fetchQqPlaylist(url)
+  if (platform === 'qq') return fetchQqPlaylist(url)
+  return fetchQishuiPlaylist(url)
 }

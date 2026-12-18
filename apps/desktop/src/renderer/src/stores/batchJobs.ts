@@ -22,16 +22,98 @@ import {
   filterHitsMissingFile,
 } from '../services/libraryMeta'
 import {
-  downloadTracksToFolder,
-  downloadTracksToLibrary,
+  downloadTrackToPath,
+  importTrackToLibraryQuiet,
+  isExternalTrack,
   pickBatchDownloadPlan,
+  selectDownloadFolder,
+  uniqueDownloadPath,
   type BatchDownloadFailItem,
   type BatchDownloadStrategy,
 } from '../services/trackDownload'
 import { notifyBatchJobDone } from '../services/jobNotify'
 import { loadSearchSources } from '../services/searchSources'
+import { trackHasLyric, type BatchSearchHit } from '../services/batchSearchImport'
 import { useUserStore } from './user'
 import { useUiStore } from './ui'
+
+const AUTO_FALLBACK_KEY = 'wy-batch-auto-fallback'
+
+function loadAutoFallbackSources(): boolean {
+  const raw = localStorage.getItem(AUTO_FALLBACK_KEY)
+  if (raw == null) return true
+  return raw === '1' || raw === 'true'
+}
+
+function saveAutoFallbackSources(on: boolean) {
+  localStorage.setItem(AUTO_FALLBACK_KEY, on ? '1' : '0')
+}
+
+function errMsg(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'string') return error
+  return String((error as { message?: string })?.message || error || '未知错误')
+}
+
+function toFailItem(
+  track: TrackDto,
+  error: unknown,
+  extra?: { queryIndex?: number; source?: string },
+): BatchDownloadFailItem {
+  return {
+    trackId: track.id,
+    name: track.name || '未命名',
+    artists: (track.artists || []).filter(Boolean).join(' / ') || '—',
+    error: errMsg(error).slice(0, 200),
+    queryIndex: extra?.queryIndex,
+    source:
+      extra?.source ||
+      (track.source && track.source !== 'local' ? String(track.source) : undefined),
+  }
+}
+
+function isBetterAlt(
+  a: BatchSearchHit,
+  b: BatchSearchHit,
+  priority: string[],
+): boolean {
+  const aLyric = trackHasLyric(a.track)
+  const bLyric = trackHasLyric(b.track)
+  if (aLyric !== bLyric) return aLyric
+  const aSrc = String(a.track.source || '')
+  const bSrc = String(b.track.source || '')
+  const ap = priority.indexOf(aSrc)
+  const bp = priority.indexOf(bSrc)
+  const aRank = ap < 0 ? 999 : ap
+  const bRank = bp < 0 ? 999 : bp
+  if (aRank !== bRank) return aRank < bRank
+  return a.score > b.score
+}
+
+function pickBestAltHit(
+  allHits: BatchSearchHit[],
+  queryIndex: number,
+  priority: string[],
+  opts?: { excludeTrackIds?: Set<string>; excludeSources?: Set<string> },
+): BatchSearchHit | null {
+  let candidates = allHits.filter((h) => h.queryIndex === queryIndex)
+  if (opts?.excludeTrackIds?.size) {
+    candidates = candidates.filter((h) => !opts.excludeTrackIds!.has(h.track.id))
+  }
+  if (opts?.excludeSources?.size) {
+    candidates = candidates.filter(
+      (h) => !opts.excludeSources!.has(String(h.track.source || '')),
+    )
+  }
+  if (!candidates.length) return null
+  const exact = candidates.filter((h) => h.exactMatch)
+  const pool = exact.length ? exact : candidates
+  let best: BatchSearchHit | null = null
+  for (const h of pool) {
+    if (!best || isBetterAlt(h, best, priority)) best = h
+  }
+  return best
+}
 
 function enrichFailures(
   failures: BatchDownloadFailItem[],
@@ -61,6 +143,8 @@ export const useBatchJobsStore = defineStore('batchJobs', {
     failList: [] as BatchDownloadFailItem[],
     progress: { total: 0, done: 0 } as BatchQueryProgress,
     enabledSources: loadSearchSources() as MusicSource[],
+    /** 下载失败时自动换其它源重试，默认开启 */
+    autoFallbackSources: loadAutoFallbackSources(),
     selectMode: 'first' as 'all' | 'first',
     exactOnly: true,
     /** 置信度筛选：全部 / 仅高 / 高+中 */
@@ -124,6 +208,113 @@ export const useBatchJobsStore = defineStore('batchJobs', {
 
     setEnabledSources(list: MusicSource[]) {
       this.enabledSources = list
+    },
+    setAutoFallbackSources(on: boolean) {
+      this.autoFallbackSources = on
+      saveAutoFallbackSources(on)
+    },
+    sourcePriorityList(): string[] {
+      if (this.pickedSources.length) return [...this.pickedSources]
+      const seen = new Set<string>()
+      const list: string[] = []
+      for (const s of this.enabledSources) {
+        if (!seen.has(s)) {
+          seen.add(s)
+          list.push(s)
+        }
+      }
+      for (const h of this.hits) {
+        const src = String(h.track.source || '')
+        if (src && !seen.has(src)) {
+          seen.add(src)
+          list.push(src)
+        }
+      }
+      return list
+    },
+    async downloadHitsWithFallback(opts: {
+      hits: BatchSearchHit[]
+      dest: 'library' | 'folder'
+      autoFallback: boolean
+      onProgress?: (done: number, total: number, tip: string) => void
+      signal?: { cancelled: boolean }
+    }): Promise<{ ok: number; fail: number; failures: BatchDownloadFailItem[]; folder: string | null }> {
+      const { hits, dest, autoFallback, onProgress, signal } = opts
+      let folder: string | null = null
+      if (dest === 'folder') {
+        folder = await selectDownloadFolder()
+        if (!folder) return { ok: 0, fail: 0, failures: [], folder: null }
+      }
+
+      const priority = this.sourcePriorityList()
+      const usedNames = new Set<string>()
+      let ok = 0
+      const failures: BatchDownloadFailItem[] = []
+      const total = hits.length
+
+      for (let i = 0; i < hits.length; i++) {
+        if (signal?.cancelled) break
+        const primary = hits[i]
+        const triedIds = new Set<string>()
+        const triedSources = new Set<string>()
+        let current: BatchSearchHit | null = primary
+        let lastError: unknown
+        let lastTrack = primary.track
+        let attempt = 0
+
+        while (current) {
+          if (signal?.cancelled) break
+          attempt += 1
+          const track = current.track
+          lastTrack = track
+          const src = String(track.source || '')
+          triedIds.add(track.id)
+          if (src) triedSources.add(src)
+
+          const tipName =
+            attempt > 1
+              ? `${track.name || ''}（换源重试 ${src || '未知源'}）`
+              : track.name || ''
+          onProgress?.(i, total, tipName)
+
+          try {
+            if (dest === 'library') {
+              if (!isExternalTrack(track)) throw new Error('非外部曲目')
+              await importTrackToLibraryQuiet(track)
+            } else {
+              await downloadTrackToPath(
+                track,
+                uniqueDownloadPath(folder!, track, usedNames),
+              )
+            }
+            ok += 1
+            lastError = null
+            break
+          } catch (e) {
+            lastError = e
+            if (!autoFallback) break
+            current = pickBestAltHit(this.hits, primary.queryIndex, priority, {
+              excludeTrackIds: triedIds,
+              excludeSources: triedSources,
+            })
+          }
+        }
+
+        if (lastError && !signal?.cancelled) {
+          failures.push(
+            toFailItem(lastTrack, lastError, {
+              queryIndex: primary.queryIndex,
+              source:
+                lastTrack.source && lastTrack.source !== 'local'
+                  ? String(lastTrack.source)
+                  : undefined,
+            }),
+          )
+        }
+      }
+
+      onProgress?.(total, total, '')
+      return { ok, fail: failures.length, failures, folder }
     },
 
     setSelectedKeys(keys: Iterable<string>) {
@@ -446,13 +637,11 @@ export const useBatchJobsStore = defineStore('batchJobs', {
       }
 
       const seen = new Set<string>()
-      const unique: TrackDto[] = []
       const uniqueHits: BatchSearchHit[] = []
       for (const h of selected) {
         const t = h.track
         if (!t?.id || seen.has(t.id)) continue
         seen.add(t.id)
-        unique.push(t)
         uniqueHits.push(h)
       }
 
@@ -461,54 +650,40 @@ export const useBatchJobsStore = defineStore('batchJobs', {
       this.downloadTip = ''
       this.failList = []
       const token = ++this._downloadToken
-      ElMessage.info('下载已开始，可切换页面，完成后会通知你')
+      const fallbackOn = this.autoFallbackSources
+      ElMessage.info(
+        fallbackOn
+          ? '下载已开始（失败将自动换源），可切换页面，完成后会通知你'
+          : '下载已开始，可切换页面，完成后会通知你',
+      )
 
       try {
-        if (plan.dest === 'library') {
-          const { ok, fail, failures } = await downloadTracksToLibrary(
-            unique,
-            (done, total, name) => {
-              if (token !== this._downloadToken) return
-              this.downloadTip =
-                done >= total ? '' : `曲库下载中 ${done + 1}/${total}${name ? ` · ${name}` : ''}`
-            },
-            this._downloadCancel,
-          )
-          if (token !== this._downloadToken) return true
-          this.failList = enrichFailures(failures, uniqueHits)
-          const cancelled = this._downloadCancel.cancelled
-          const title = cancelled ? '批量下载已取消' : '批量下载完成'
-          const body = cancelled
-            ? `已取消。成功 ${ok}，失败 ${fail}。点击查看详情。`
-            : `曲库下载：成功 ${ok}，失败 ${fail}。点击查看详情。`
-          void notifyBatchJobDone({ kind: 'batch_download_done', title, body })
-          if (!cancelled) {
-            if (fail) ElMessage.warning(`曲库下载完成：成功 ${ok}，失败 ${fail}`)
-            else ElMessage.success(`曲库下载完成：成功 ${ok}`)
-          }
-        } else {
-          const { ok, fail, failures, folder } = await downloadTracksToFolder(
-            unique,
-            (done, total, name) => {
-              if (token !== this._downloadToken) return
-              this.downloadTip =
-                done >= total ? '' : `本地下载中 ${done + 1}/${total}${name ? ` · ${name}` : ''}`
-            },
-            this._downloadCancel,
-          )
-          if (token !== this._downloadToken) return true
-          if (!folder) return false
-          this.failList = enrichFailures(failures, uniqueHits)
-          const cancelled = this._downloadCancel.cancelled
-          const title = cancelled ? '批量下载已取消' : '批量下载完成'
-          const body = cancelled
-            ? `已取消。成功 ${ok}，失败 ${fail}。点击查看详情。`
-            : `已保存到文件夹：成功 ${ok}，失败 ${fail}。点击查看详情。`
-          void notifyBatchJobDone({ kind: 'batch_download_done', title, body })
-          if (!cancelled) {
-            if (fail) ElMessage.warning(`已保存到文件夹：成功 ${ok}，失败 ${fail}`)
-            else ElMessage.success(`已保存到文件夹：成功 ${ok}`)
-          }
+        const { ok, fail, failures, folder } = await this.downloadHitsWithFallback({
+          hits: uniqueHits,
+          dest: plan.dest,
+          autoFallback: fallbackOn,
+          onProgress: (done, total, name) => {
+            if (token !== this._downloadToken) return
+            const prefix = plan.dest === 'library' ? '曲库下载中' : '本地下载中'
+            this.downloadTip =
+              done >= total ? '' : `${prefix} ${done + 1}/${total}${name ? ` · ${name}` : ''}`
+          },
+          signal: this._downloadCancel,
+        })
+        if (token !== this._downloadToken) return true
+        if (plan.dest === 'folder' && !folder) return false
+
+        this.failList = enrichFailures(failures, uniqueHits)
+        const cancelled = this._downloadCancel.cancelled
+        const title = cancelled ? '批量下载已取消' : '批量下载完成'
+        const where = plan.dest === 'library' ? '曲库下载' : '已保存到文件夹'
+        const body = cancelled
+          ? `已取消。成功 ${ok}，失败 ${fail}。点击查看详情。`
+          : `${where}：成功 ${ok}，失败 ${fail}。点击查看详情。`
+        void notifyBatchJobDone({ kind: 'batch_download_done', title, body })
+        if (!cancelled) {
+          if (fail) ElMessage.warning(`${where}完成：成功 ${ok}，失败 ${fail}`)
+          else ElMessage.success(`${where}完成：成功 ${ok}`)
         }
         return true
       } catch (e: any) {

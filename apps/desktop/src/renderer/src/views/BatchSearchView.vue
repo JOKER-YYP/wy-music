@@ -173,6 +173,19 @@
     </div>
 
     <div v-if="hits.length" class="toolbar">
+      <label
+        class="fallback-switch"
+        :class="{ disabled: downloading }"
+        title="开启后：当前源下载失败会自动换其它搜索结果源继续试，直到成功或无候选"
+      >
+        <input
+          v-model="autoFallbackSources"
+          type="checkbox"
+          :disabled="downloading"
+          @change="onAutoFallbackChange"
+        />
+        失败自动换源
+      </label>
       <el-button
         type="danger"
         round
@@ -472,6 +485,7 @@ const {
   failList,
   progress,
   enabledSources,
+  autoFallbackSources,
   selectMode,
   exactOnly,
   confidenceFilter,
@@ -502,6 +516,10 @@ watch(
   },
   { deep: true },
 )
+
+function onAutoFallbackChange() {
+  jobs.setAutoFallbackSources(autoFallbackSources.value)
+}
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const tableRef = ref<{
@@ -1533,6 +1551,23 @@ async function onFillMissingLyric() {
   gap: 8px;
   margin-bottom: 12px;
   flex-wrap: wrap;
+}
+.fallback-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+  font-size: 12px;
+  color: var(--wy-text);
+  cursor: pointer;
+  user-select: none;
+  &.disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  input {
+    accent-color: var(--wy-brand);
+  }
 }
 .dl-tip {
   font-size: 12px;

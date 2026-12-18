@@ -284,6 +284,35 @@ function joinDirFile(dir: string, fileName: string) {
   return `${dir.replace(/[\\/]+$/, '')}${sep}${fileName}`
 }
 
+/** 批量下载选本机目录 */
+export async function selectDownloadFolder(): Promise<string | null> {
+  if (!isElectronApp() || !window.wyAPI?.selectFolder || !window.wyAPI?.downloadFile) {
+    throw new Error('请在桌面端使用文件夹下载')
+  }
+  const folder = await window.wyAPI.selectFolder()
+  return folder || null
+}
+
+/** 在目录内生成不冲突的文件路径（默认「歌名 - 歌手.mp3」） */
+export function uniqueDownloadPath(
+  folder: string,
+  track: TrackDto,
+  usedNames: Set<string>,
+): string {
+  let fileName = suggestedDownloadName(track, '.mp3')
+  const lower = fileName.toLowerCase()
+  if (usedNames.has(lower)) {
+    const dot = fileName.lastIndexOf('.')
+    const base = dot > 0 ? fileName.slice(0, dot) : fileName
+    const ext = dot > 0 ? fileName.slice(dot) : '.mp3'
+    let n = 2
+    while (usedNames.has(`${base} (${n})${ext}`.toLowerCase())) n += 1
+    fileName = `${base} (${n})${ext}`
+  }
+  usedNames.add(fileName.toLowerCase())
+  return joinDirFile(folder, fileName)
+}
+
 /** 批量下载：选曲库或文件夹（文件夹内使用默认文件名，不弹另存为） */
 export async function pickBatchDownloadMode(): Promise<'library' | 'folder' | null> {
   try {
@@ -424,10 +453,7 @@ export async function downloadTracksToFolder(
   onProgress?: (done: number, total: number, name: string) => void,
   signal?: BatchDownloadSignal,
 ): Promise<BatchDownloadResult & { folder: string | null }> {
-  if (!isElectronApp() || !window.wyAPI?.selectFolder || !window.wyAPI?.downloadFile) {
-    throw new Error('请在桌面端使用文件夹下载')
-  }
-  const folder = await window.wyAPI.selectFolder()
+  const folder = await selectDownloadFolder()
   if (!folder) return { ok: 0, fail: 0, failures: [], folder: null }
 
   let ok = 0
@@ -440,18 +466,7 @@ export async function downloadTracksToFolder(
     const track = tracks[i]
     onProgress?.(i, total, track.name)
     try {
-      let fileName = suggestedDownloadName(track, '.mp3')
-      const lower = fileName.toLowerCase()
-      if (usedNames.has(lower)) {
-        const dot = fileName.lastIndexOf('.')
-        const base = dot > 0 ? fileName.slice(0, dot) : fileName
-        const ext = dot > 0 ? fileName.slice(dot) : '.mp3'
-        let n = 2
-        while (usedNames.has(`${base} (${n})${ext}`.toLowerCase())) n += 1
-        fileName = `${base} (${n})${ext}`
-      }
-      usedNames.add(fileName.toLowerCase())
-      await downloadTrackToPath(track, joinDirFile(folder, fileName))
+      await downloadTrackToPath(track, uniqueDownloadPath(folder, track, usedNames))
       ok += 1
     } catch (e) {
       failures.push(failItem(track, e))
